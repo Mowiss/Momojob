@@ -415,6 +415,9 @@ body.pano-on #map{right:48%}body.pano-on #modeHint{left:26%}body.pano-on #liveLe
 </head>
 <body>
 
+<script>/* Filet de sécurité : si le script principal ne démarre pas du tout, l'écran d'ouverture disparaît quand même */
+window.__bootErr=[];addEventListener('error',function(e){__bootErr.push((e.message||'')+(e.lineno?' (ligne '+e.lineno+')':''))});
+setTimeout(function(){var s=document.getElementById('splash');if(s&&!s.classList.contains('out')){s.remove();var d=document.createElement('div');d.style.cssText='position:fixed;left:50%;top:20px;transform:translateX(-50%);z-index:99999;background:#7f1d1d;color:#fff;padding:10px 16px;border-radius:8px;font:13px system-ui;max-width:80vw';d.textContent='MomoJOB n\u2019a pas pu démarrer correctement'+(__bootErr.length?' : '+__bootErr.join(' | '):'')+' — essayez Ctrl+F5, sinon envoyez une capture de ce message.';document.body.appendChild(d)}},25000);</script>
 <div id="splash">
 <svg viewBox="0 -90 1280 1330" id="splashSvg">
   <circle class="o1" cx="225" cy="613" r="311" fill="none" stroke="#808080" stroke-width="138"/>
@@ -2516,20 +2519,32 @@ $('#tkCfg').onclick=async()=>{
 /* ============ Démarrage ============ */
 function hydrateIcons(r=document){$$('[data-ic]',r).forEach(el=>{if(!el.querySelector('svg'))el.insertAdjacentHTML('afterbegin',ic(el.dataset.ic,18))})}
 function renderAll(){renderFbar();renderTools();refreshMarkers();renderAnnots();if(VIEW==='list')renderList();if(VIEW==='agenda')renderAgenda();if(DRAWER)renderDrawer();updSaveUI()}
+/* Démarrage robuste : une étape qui échoue ne bloque plus l'écran d'ouverture ; l'erreur est affichée */
+const BOOTERR=[];
+const step=async(nom,f)=>{try{return await f()}catch(e){console.error('Démarrage — '+nom,e);BOOTERR.push(nom+' : '+(e&&e.message||e))}};
+const withTimeout=(p,ms,nom)=>Promise.race([p,new Promise((_,rej)=>setTimeout(()=>rej(new Error(nom+' ne répond pas')),ms))]);
 async function boot(){
-  buildSplash();hydrateIcons();
-  const splashDone=runSplash();
-  try{await IDB.open()}catch(e){toast('Stockage du navigateur indisponible','err')}
-  if(IDB.db)await Store.init();
-  try{IDX=IDB.db?await Store.loadIndex():null}catch(e){IDX=null}
-  if(!IDX)IDX=newIndex();normIdx();
+  let splashDone=Promise.resolve();
+  await step('écran d\u2019ouverture',()=>{buildSplash();hydrateIcons();splashDone=runSplash()});
+  const free=()=>{const sp=$('#splash');if(!sp||sp.classList.contains('out'))return;sp.classList.add('out');setTimeout(()=>sp.remove(),450)};
+  const guard=setTimeout(()=>{free();toast('Démarrage lent : '+(BOOTERR.join(' · ')||'une étape ne répond pas')+' — rechargez la page (Ctrl+F5) si quelque chose manque','err')},15000);
+  await step('stockage du navigateur',()=>withTimeout(IDB.open(),6000,'Le stockage du navigateur'));
+  if(IDB.db)await step('dossier de sauvegarde',()=>withTimeout(Store.init(),6000,'Le dossier de sauvegarde'));
+  try{IDX=IDB.db?await withTimeout(Store.loadIndex(),10000,'La lecture de l\u2019index'):null}catch(e){BOOTERR.push('index : '+e.message);IDX=null}
+  if(!IDX)IDX=newIndex();
+  await step('index',()=>normIdx());
   try{initMap()}catch(e){console.error(e);$('#map').innerHTML='<p style="padding:20px" class="mute">Carte indisponible (pas de connexion au serveur de cartes).</p>'}
-  renderAll();startAuto();if(MAP)initLive();initTicker();
-  if(MAP&&!IDX.settings.center)fitAll();
-  splashDone.then(()=>{$('#splash').classList.add('out');setTimeout(()=>$('#splash').remove(),450);
-    if(Store.mode==='folder'&&!Store.granted)toast(`Cliquez sur une affaire ou sur Sauvegarde › Reconnecter pour rouvrir le dossier « ${Store.dir.name} »`);
-    else if(!IDX.affaires.length)toast('Bienvenue ! Commencez par Sauvegarde › Nouvelle sauvegarde, puis « Nouvelle affaire ».');
-    MAP&&MAP.invalidateSize()});
+  await step('affichage',()=>renderAll());
+  await step('sauvegarde auto',()=>startAuto());
+  if(MAP)await step('météo / surcouches',()=>initLive());
+  await step('bandeau FLASH',()=>initTicker());
+  if(MAP&&!IDX.settings.center)await step('cadrage',()=>fitAll());
+  await withTimeout(splashDone,9000,'animation').catch(()=>{});
+  clearTimeout(guard);free();
+  if(BOOTERR.length){toast('Démarré avec une erreur : '+BOOTERR.join(' · ')+' — envoyez-moi ce message','err');console.warn(BOOTERR)}
+  else if(Store.mode==='folder'&&!Store.granted)toast(`Cliquez sur une affaire ou sur Sauvegarde › Reconnecter pour rouvrir le dossier « ${Store.dir.name} »`);
+  else if(!IDX.affaires.length)toast('Bienvenue ! Commencez par Sauvegarde › Nouvelle sauvegarde, puis « Nouvelle affaire ».');
+  MAP&&MAP.invalidateSize();
 }
 boot();
 </script>
